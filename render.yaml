@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: resumecraft-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    preDeployCommand: alembic upgrade head
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: DB_SSLMODE
+        value: require
