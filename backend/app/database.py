@@ -9,7 +9,13 @@ backend_dir = Path(__file__).resolve().parent.parent
 load_dotenv(backend_dir / ".env")
 load_dotenv(backend_dir.parent / ".env")
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./resume_craft.db").strip()
+APP_ENV = os.getenv("APP_ENV", "production").strip().lower()
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+if not DATABASE_URL:
+    if APP_ENV in {"development", "test"}:
+        DATABASE_URL = "sqlite:///./resume_craft.db"
+    else:
+        raise RuntimeError("DATABASE_URL must be configured outside development and test environments")
 
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg://", 1)
@@ -17,6 +23,9 @@ elif DATABASE_URL.startswith("postgresql://"):
     DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
 
 is_sqlite = DATABASE_URL.startswith("sqlite")
+if APP_ENV == "production" and is_sqlite:
+    raise RuntimeError("Production requires a PostgreSQL DATABASE_URL; SQLite is development/test only")
+
 engine_options: dict = {
     "pool_pre_ping": True,
 }

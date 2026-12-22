@@ -4,13 +4,17 @@ services:
     runtime: docker
     dockerfilePath: ./Dockerfile
     preDeployCommand: alembic upgrade head
-    healthCheckPath: /health
+    healthCheckPath: /ready
     envVars:
+      - key: APP_ENV
+        value: production
       - key: DATABASE_URL
         sync: false
       - key: ALLOWED_ORIGINS
         sync: false
       - key: SUPABASE_URL
+        sync: false
+      - key: GROQ_API_KEY
         sync: false
       - key: DB_SSLMODE
         value: require

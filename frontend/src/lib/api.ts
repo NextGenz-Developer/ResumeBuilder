@@ -1,4 +1,5 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') || 'http://localhost:8000'
+const configuredApiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim()
+const API_BASE_URL = configuredApiBaseUrl?.replace(/\/$/, '') || (import.meta.env.PROD ? '' : 'http://localhost:8000')
 
 export async function apiRequest<T>(
   path: string,

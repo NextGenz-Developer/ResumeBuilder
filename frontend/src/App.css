@@ -64,6 +64,12 @@ main { min-width: 0; }
 .recent-resume small { color: var(--muted); display: block; margin-top: 4px; }
 .profile-grid { max-width: 860px; } .form-card { padding: 24px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 18px 0; }
+.profile-overview { max-width: 860px; padding: 24px; } .profile-overview section { border-top: 1px solid var(--border); margin-top: 18px; padding-top: 14px; }
+.profile-overview h3,.profile-list-editor h2 { font-size: 14px; margin: 0 0 10px; } .profile-overview article { margin: 12px 0; }
+.profile-list-editor { display: grid; gap: 12px; margin: 22px 0; } .profile-list-item { display: grid; gap: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 9px; }
+.profile-list-item label { min-width: 0; }
+.auth-gate { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+.auth-gate .card { width: min(100%, 460px); padding: 28px; }
 label { color: var(--text); font-size: 13px; font-weight: 700; display: grid; gap: 7px; } .full { grid-column: 1/-1; }
 input, textarea { width: 100%; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 8px; outline: none; min-height: 42px; padding: 10px 12px; }
 textarea { resize: vertical; min-height: 105px; } input:focus, textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }

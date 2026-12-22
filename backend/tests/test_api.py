@@ -10,6 +10,13 @@ def test_health():
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+    assert response.json()["database"] == "sqlite"
+
+
+def test_ready_requires_database_tables():
+    response = client.get("/ready")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready", "database": "sqlite"}
 
 
 def test_root():
@@ -24,11 +31,18 @@ def test_profile_round_trip():
         "email": "ada@example.com",
         "professional_title": "Software Engineer",
         "summary": "Verified profile summary",
-        "data": {"skills": ["Python"]},
+        "data": {
+            "skills": ["Python"],
+            "education": [{"degree": "BSc", "school": "Example University"}],
+            "links": [{"label": "Portfolio", "url": "https://example.com"}],
+        },
     })
     assert response.status_code == 200
     fetched = client.get("/api/profile")
     assert fetched.json()["full_name"] == "Ada Lovelace"
+    assert fetched.json()["id"] == response.json()["id"]
+    assert fetched.json()["data"]["education"][0]["school"] == "Example University"
+    assert fetched.json()["data"]["links"][0]["url"] == "https://example.com"
 
 
 def test_invalid_upload_extension():
@@ -75,6 +89,7 @@ def test_create_resume_from_saved_master_profile():
                 "education": [{"degree": "BS Computer Science", "school": "Example University"}],
                 "projects": [{"name": "Data Platform", "description": "Created a reporting platform.", "technologies": "Python, SQL"}],
                 "certifications": ["Cloud Practitioner"],
+                "links": [{"label": "Portfolio", "url": "https://example.com"}],
             },
         })
         assert profile.status_code == 200
@@ -84,6 +99,9 @@ def test_create_resume_from_saved_master_profile():
         assert created.json()["content"]["full_name"] == "Master Profile Candidate"
         assert created.json()["content"]["skills"] == ["Python", "SQL"]
         assert created.json()["content"]["projects"][0]["name"] == "Data Platform"
+        assert created.json()["content"]["links"][0]["url"] == "https://example.com"
+        exported = client.post(f"/api/resumes/{resume_id}/export?format=txt")
+        assert "https://example.com" in exported.text
         fetched = client.get(f"/api/resumes/{resume_id}")
         assert fetched.status_code == 200
         assert fetched.json()["content"] == created.json()["content"]
@@ -234,6 +252,28 @@ def test_ats_reports_and_dashboard_analytics():
     assert reports.json()
     analytics = client.get("/api/dashboard/analytics")
     assert analytics.status_code == 200
+
+
+def test_settings_are_persisted_and_owner_scoped():
+    app.dependency_overrides[get_owner_id] = lambda: "settings-owner-a"
+    try:
+        saved = client.put("/api/settings", json={"data": {"dark_mode": True}})
+        assert saved.status_code == 200
+        assert saved.json()["data"]["dark_mode"] is True
+        assert client.get("/api/settings").json()["dark_mode"] is True
+
+        app.dependency_overrides[get_owner_id] = lambda: "settings-owner-b"
+        assert client.get("/api/settings").json() == {}
+    finally:
+        app.dependency_overrides.clear()
+        from app.database import SessionLocal
+        from app.models import UserSetting
+        db = SessionLocal()
+        try:
+            db.query(UserSetting).filter(UserSetting.owner_id.in_(["settings-owner-a", "settings-owner-b"])).delete()
+            db.commit()
+        finally:
+            db.close()
 
 
 def test_jobs_templates_cover_letter_and_skill_gap():
@@ -491,6 +531,19 @@ def test_supabase_config_requires_auth_for_non_guest_access(monkeypatch):
         assert False, "Supabase mode must not fall back to a shared guest owner"
     except HTTPException as error:
         assert error.status_code == 401
+
+
+def test_production_without_supabase_never_uses_guest_owner(monkeypatch):
+    from fastapi import HTTPException
+    import app.auth as auth
+
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    try:
+        auth.get_owner_id(None)
+        assert False, "Production must not use a shared guest owner"
+    except HTTPException as error:
+        assert error.status_code == 503
 
 
 def test_resume_duplicate_and_ats_without_job(monkeypatch):

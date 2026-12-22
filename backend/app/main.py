@@ -16,10 +16,10 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, HRFlowable
 from xml.sax.saxutils import escape
 from docx.shared import Mm, Pt, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from sqlalchemy import select, text
+from sqlalchemy import inspect, select, text
 from sqlalchemy.orm import Session
 
-from .database import Base, engine, get_db, is_sqlite
+from .database import APP_ENV, Base, engine, get_db, is_sqlite
 from .auth import get_owner_id
 from .models import (
     Activity, Application, ATSReport, CoverLetter, JobMatchReport, JobSearchHistory,
@@ -39,6 +39,8 @@ from .services import (
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    if APP_ENV == "production" and not os.getenv("SUPABASE_URL", "").strip():
+        raise RuntimeError("SUPABASE_URL must be configured in production")
     with engine.connect() as connection:
         connection.exec_driver_sql("SELECT 1")
     yield
@@ -62,16 +64,22 @@ if is_sqlite:
 
 @app.get("/health")
 def health():
-    from .database import DATABASE_URL
-    database_type = "postgresql" if DATABASE_URL.startswith("postgresql") else "sqlite"
-    return {"status": "ok", "service": "ResumeCraft AI", "database": database_type}
+    return {"status": "ok", "service": "ResumeCraft AI", "database": engine.dialect.name}
 
 
 @app.get("/ready")
 def ready(db: Session = Depends(get_db)):
     try:
-        db.execute(text("SELECT 1"))
-        return {"status": "ready", "database": "connected"}
+        connection = db.connection()
+        connection.execute(text("SELECT 1"))
+        required_tables = set(Base.metadata.tables)
+        existing_tables = set(inspect(connection).get_table_names())
+        missing_tables = required_tables - existing_tables
+        if missing_tables:
+            raise HTTPException(status_code=503, detail="Database migrations are not up to date")
+        return {"status": "ready", "database": engine.dialect.name}
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Database is not ready") from exc
 
@@ -91,8 +99,8 @@ def root():
 def get_profile(db: Session = Depends(get_db), owner_id: str = Depends(get_owner_id)):
     profile = db.scalar(select(Profile).where(Profile.owner_id == owner_id))
     if not profile:
-        return {"full_name": "", "email": "", "phone": "", "location": "", "professional_title": "", "summary": "", "data": {}}
-    return {"full_name": profile.full_name, "email": profile.email, "phone": profile.phone, "location": profile.location,
+        return {"id": None, "full_name": "", "email": "", "phone": "", "location": "", "professional_title": "", "summary": "", "data": {}}
+    return {"id": profile.id, "full_name": profile.full_name, "email": profile.email, "phone": profile.phone, "location": profile.location,
             "professional_title": profile.professional_title, "summary": profile.summary, "data": profile.data}
 
 
@@ -334,7 +342,7 @@ def create_resume_from_profile(
         "professional_title": profile.professional_title,
         "summary": profile.summary,
     }
-    structured_fields = {"skills", "experience", "education", "projects", "certifications"}
+    structured_fields = {"skills", "experience", "education", "projects", "certifications", "links"}
     content.update({
         key: value
         for key, value in (profile.data or {}).items()
@@ -586,7 +594,7 @@ def import_resume(payload: ResumeImportPayload, db: Session = Depends(get_db), o
         raise HTTPException(status_code=422, detail="Imported profile data must be an object")
     allowed_profile_fields = {
         "full_name", "email", "phone", "location", "professional_title", "summary", "skills",
-        "experience", "education", "projects", "certifications",
+        "experience", "education", "projects", "certifications", "links",
     }
     profile_data = {key: value for key, value in profile_data.items() if key in allowed_profile_fields}
     try:
@@ -607,6 +615,7 @@ def import_resume(payload: ResumeImportPayload, db: Session = Depends(get_db), o
             "education": profile_data.get("education", []),
             "projects": profile_data.get("projects", []),
             "certifications": profile_data.get("certifications", []),
+            "links": profile_data.get("links", []),
         }
         resume = Resume(
             owner_id=owner_id,
@@ -684,32 +693,32 @@ _TEMPLATE_STYLES = {
     "ATS Classic": {
         "accent": "1F3556", "font": "Arial", "pdf_font": "Helvetica",
         "alignment": "left", "name_size": 22,
-        "order": ["summary", "skills", "experience", "education", "projects", "certifications"],
+        "order": ["summary", "skills", "experience", "education", "projects", "certifications", "links"],
     },
     "Modern Professional": {
         "accent": "2563A6", "font": "Aptos", "pdf_font": "Helvetica",
         "alignment": "left", "name_size": 26,
-        "order": ["summary", "experience", "skills", "projects", "education", "certifications"],
+        "order": ["summary", "experience", "skills", "projects", "education", "certifications", "links"],
     },
     "Harvard Minimal": {
         "accent": "222222", "font": "Georgia", "pdf_font": "Times-Roman",
         "alignment": "center", "name_size": 21,
-        "order": ["summary", "education", "experience", "projects", "skills", "certifications"],
+        "order": ["summary", "education", "experience", "projects", "skills", "certifications", "links"],
     },
     "Software Engineer": {
         "accent": "0F766E", "font": "Aptos", "pdf_font": "Helvetica",
         "alignment": "left", "name_size": 23,
-        "order": ["skills", "projects", "experience", "education", "summary", "certifications"],
+        "order": ["skills", "projects", "experience", "education", "summary", "certifications", "links"],
     },
     "AI/ML Engineer": {
         "accent": "6D28D9", "font": "Aptos", "pdf_font": "Helvetica",
         "alignment": "left", "name_size": 24,
-        "order": ["summary", "skills", "projects", "experience", "education", "certifications"],
+        "order": ["summary", "skills", "projects", "experience", "education", "certifications", "links"],
     },
     "Elegant Lavender": {
         "accent": "8B5C91", "font": "Georgia", "pdf_font": "Times-Roman",
         "alignment": "center", "name_size": 24,
-        "order": ["summary", "experience", "education", "projects", "skills", "certifications"],
+        "order": ["summary", "experience", "education", "projects", "skills", "certifications", "links"],
     },
 }
 
@@ -736,6 +745,15 @@ def _section_content(content: dict) -> dict[str, list[str]]:
             continue
         formatted = [_format_resume_entry(key, entry) for entry in entries]
         sections[key] = [entry for entry in formatted if entry]
+
+    links = content.get("links", [])
+    if isinstance(links, list):
+        formatted_links = [
+            " · ".join(str(entry[key]).strip() for key in ("label", "url") if entry.get(key))
+            for entry in links if isinstance(entry, dict)
+        ]
+        if formatted_links:
+            sections["links"] = formatted_links
 
     certifications = content.get("certifications", [])
     if isinstance(certifications, str):
@@ -785,7 +803,8 @@ def _resume_plain_text(content: dict, template: str) -> str:
         lines.append(contact)
     sections = _section_content(content)
     titles = {"summary": "Summary", "skills": "Skills", "experience": "Experience",
-              "education": "Education", "projects": "Projects", "certifications": "Certifications"}
+              "education": "Education", "projects": "Projects", "certifications": "Certifications",
+              "links": "Professional Links"}
     for key in _template_style(template)["order"]:
         if key in sections:
             lines.extend(["", titles[key], *sections[key]])
@@ -830,7 +849,8 @@ def _build_resume_docx(content: dict, template: str):
         paragraph.alignment = title.alignment
 
     headings = {"summary": "Summary", "skills": "Skills", "experience": "Experience",
-                "education": "Education", "projects": "Projects", "certifications": "Certifications"}
+                "education": "Education", "projects": "Projects", "certifications": "Certifications",
+                "links": "Professional Links"}
     sections = _section_content(content)
     for key in style["order"]:
         if key not in sections:
@@ -887,7 +907,8 @@ def _build_resume_pdf(content: dict, template: str, buffer: io.BytesIO) -> None:
         elements.append(HRFlowable(width="100%", thickness=1.2, color=accent, spaceAfter=5))
 
     headings = {"summary": "Summary", "skills": "Skills", "experience": "Experience",
-                "education": "Education", "projects": "Projects", "certifications": "Certifications"}
+                "education": "Education", "projects": "Projects", "certifications": "Certifications",
+                "links": "Professional Links"}
     sections = _section_content(content)
     for key in style["order"]:
         values = sections.get(key, [])

@@ -10,6 +10,10 @@ from fastapi import Header, HTTPException
 GUEST_OWNER = "guest"
 
 
+def _guest_access_allowed() -> bool:
+    return os.getenv("APP_ENV", "production").strip().lower() in {"development", "test"}
+
+
 @lru_cache(maxsize=1)
 def _jwks() -> dict:
     supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
@@ -29,7 +33,9 @@ def get_owner_id(authorization: Optional[str] = Header(default=None)) -> str:
     if not authorization:
         if os.getenv("SUPABASE_URL"):
             raise HTTPException(status_code=401, detail="Sign in is required")
-        return GUEST_OWNER
+        if _guest_access_allowed():
+            return GUEST_OWNER
+        raise HTTPException(status_code=503, detail="Supabase authentication is not configured")
     scheme, _, token = authorization.partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise HTTPException(status_code=401, detail="Invalid authorization header")

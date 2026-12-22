@@ -52,6 +52,7 @@ class GeneratedResumeContent(BaseModel):
     education: list[dict[str, Any]] = Field(default_factory=list)
     projects: list[dict[str, Any]] = Field(default_factory=list)
     certifications: list[StrictStr] = Field(default_factory=list)
+    links: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ApproveGeneratedResume(BaseModel):

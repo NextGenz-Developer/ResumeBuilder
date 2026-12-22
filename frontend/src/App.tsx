@@ -21,6 +21,7 @@ type Profile = {
   education: Array<{ degree: string; school: string }>
   projects: Array<{ name: string; description: string; technologies: string }>
   certifications: string[]
+  links: Array<{ label: string; url: string }>
 }
 
 type ATSResult = {
@@ -53,7 +54,7 @@ type DashboardAnalytics = {
 
 const emptyProfile: Profile = {
   full_name: '', email: '', phone: '', location: '', professional_title: '', summary: '',
-  skills: [], experience: [], education: [], projects: [], certifications: [],
+  skills: [], experience: [], education: [], projects: [], certifications: [], links: [],
 }
 
 const API = API_BASE_URL
@@ -81,6 +82,7 @@ function App() {
   const [authUserId, setAuthUserId] = useState('')
   const [authReady, setAuthReady] = useState(!supabase)
   const [profileReadyOwner, setProfileReadyOwner] = useState('')
+  const [profilePersistedOwner, setProfilePersistedOwner] = useState('')
   const [savedResumes, setSavedResumes] = useState<SavedResume[]>([])
   const [analytics, setAnalytics] = useState<DashboardAnalytics>({
     total_resumes: 0, average_ats_score: null, target_companies: [], application_status: {}, profile_completion: 0,
@@ -94,10 +96,18 @@ function App() {
     if (!supabase) {
       return
     }
-    supabase.auth.getSession().then(({ data }) => {
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (error) {
+        notify(`Could not restore your sign-in session: ${error.message}`)
+        setAuthReady(true)
+        return
+      }
       setAccessToken(data.session?.access_token || '')
       setAuthEmail(data.session?.user.email || '')
       setAuthUserId(data.session?.user.id || '')
+      setAuthReady(true)
+    }).catch(() => {
+      notify('Could not restore your sign-in session. Please sign in again.')
       setAuthReady(true)
     })
     const { data } = supabase.auth.onAuthStateChange((_event, session) => {
@@ -118,13 +128,24 @@ function App() {
     if (!supabase) return notify('Configure Supabase to enable account sign-in.')
     const email = window.prompt('Enter your account email')
     if (!email) return
-    const { error } = await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: window.location.origin } })
-    if (error) notify(error.message)
-    else notify('Check your email for a sign-in link.')
+    try {
+      const { error } = await supabase.auth.signInWithOtp({ email, options: { emailRedirectTo: window.location.origin } })
+      if (error) notify(error.message)
+      else notify('Check your email for a sign-in link.')
+    } catch {
+      notify('Could not start email sign-in. Please check your connection and try again.')
+    }
   }
 
   const signOut = async () => {
-    if (supabase) await supabase.auth.signOut()
+    if (supabase) {
+      try {
+        const { error } = await supabase.auth.signOut()
+        if (error) return notify(error.message)
+      } catch {
+        return notify('Could not sign out. Please try again.')
+      }
+    }
     setAccessToken('')
     setAuthEmail('')
     setAuthUserId('')
@@ -141,7 +162,7 @@ function App() {
   useEffect(() => {
     let cancelled = false
     const ownerKey = authUserId || 'guest'
-    if (!authReady) return () => { cancelled = true }
+    if (!authReady || (import.meta.env.PROD && (!supabase || !API_BASE_URL))) return () => { cancelled = true }
     const localProfile = localStorage.getItem(`resumecraft-profile:${ownerKey}`) ||
       (ownerKey === 'guest' ? localStorage.getItem('resumecraft-profile') : null)
     if (localProfile) {
@@ -161,40 +182,21 @@ function App() {
     }).then(remote => {
       if (cancelled) return
       const restored = { ...remote, ...(remote.data || {}) }
-      const hasRemoteData = ['full_name', 'email', 'phone', 'location', 'professional_title', 'summary']
-        .some(key => Boolean(restored[key])) || (restored.skills || []).length > 0
-      if (hasRemoteData) setProfile({ ...emptyProfile, ...restored })
+      if (remote.id) setProfile({ ...emptyProfile, ...restored })
+      setProfilePersistedOwner(remote.id ? ownerKey : '')
       setProfileReadyOwner(ownerKey)
     }).catch(() => {
       if (!cancelled) {
+        setProfilePersistedOwner('')
         setProfileReadyOwner(ownerKey)
         notify('Backend profile is unavailable; your browser copy remains available.')
       }
     })
     return () => { cancelled = true }
-  }, [authReady, authUserId])
-
-  useEffect(() => {
-    const ownerKey = authUserId || 'guest'
-    if (profileReadyOwner !== ownerKey) return
-    const timer = window.setTimeout(() => {
-      const { skills, experience, education, projects, certifications, ...fields } = profile
-      fetch(`${API}/api/profile`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
-        },
-        body: JSON.stringify({ ...fields, data: { skills, experience, education, projects, certifications } }),
-      }).then(response => {
-        if (!response.ok) throw new Error('Profile save failed')
-      }).catch(() => notify('Profile could not be saved to the backend.'))
-    }, 500)
-    return () => window.clearTimeout(timer)
-  }, [profile, profileReadyOwner, authUserId, accessToken])
+  }, [accessToken, authReady, authUserId, notify])
 
   const refreshWorkspace = useCallback(async () => {
-    if (!authReady) return
+    if (!authReady || (import.meta.env.PROD && (!supabase || !API_BASE_URL))) return
     const headers: Record<string, string> = accessToken ? { Authorization: `Bearer ${accessToken}` } : {}
     const [analyticsResponse, resumesResponse] = await Promise.all([
       fetch(`${API}/api/dashboard/analytics`, { headers }),
@@ -364,6 +366,21 @@ function App() {
     ['Settings', Settings],
   ] as const
 
+  if (import.meta.env.PROD && (!supabase || !API_BASE_URL)) {
+    return <main className="auth-gate"><section className="card"><h1>Production configuration required</h1>
+      <p>Set VITE_API_BASE_URL, VITE_SUPABASE_URL, and VITE_SUPABASE_PUBLISHABLE_KEY in the frontend deployment environment, then redeploy.</p>
+    </section></main>
+  }
+  if (import.meta.env.PROD && !authReady) {
+    return <main className="auth-gate"><section className="card"><p>Restoring your account session...</p></section></main>
+  }
+  if (import.meta.env.PROD && !accessToken) {
+    return <main className="auth-gate"><section className="card"><h1>Sign in or create an account</h1>
+      <p>Use your email to receive a secure Supabase sign-in link.</p>
+      <button className="primary" onClick={() => void signIn()}>Continue with email</button>
+    </section></main>
+  }
+
   return (
     <div className="app-shell">
       <aside className={menuOpen ? 'sidebar open' : 'sidebar'}>
@@ -444,7 +461,14 @@ function App() {
               </section>
             )}
 
-            {active === 'My Profile' && <ProfilePage profile={profile} setProfile={setProfile} notify={notify} accessToken={accessToken} />}
+            {active === 'My Profile' && <ProfilePage
+              profile={profile}
+              setProfile={setProfile}
+              notify={notify}
+              accessToken={accessToken}
+              persisted={profilePersistedOwner === (authUserId || 'guest')}
+              onSaved={() => setProfilePersistedOwner(authUserId || 'guest')}
+            />}
             {active === 'My Resumes' && (
               <ResumesPage
                 resumes={savedResumes}
@@ -472,7 +496,7 @@ function App() {
             {active === 'Job Search' && <JobSearchPage accessToken={accessToken} />}
             {active === 'Cover Letters' && <CoverLettersPage accessToken={accessToken} savedResumes={savedResumes} />}
             {active === 'Job Applications' && <ApplicationsPage accessToken={accessToken} />}
-            {active === 'Settings' && <SettingsPage dark={dark} setDark={setDark} />}
+            {active === 'Settings' && <SettingsPage dark={dark} setDark={setDark} accessToken={accessToken} />}
           </motion.div>
         </AnimatePresence>
       </main>
@@ -493,15 +517,18 @@ function Empty({ icon, title, text, action, onAction }: { icon: React.ReactNode;
   return <div className="empty"><div className="empty-icon">{icon}</div><h3>{title}</h3><p>{text}</p><button className="secondary" onClick={onAction}>{action}</button></div>
 }
 
-function ProfilePage({ profile, setProfile, notify, accessToken }: {
+function ProfilePage({ profile, setProfile, notify, accessToken, persisted, onSaved }: {
   profile: Profile
   setProfile: (profile: Profile) => void
   notify: (message: string) => void
   accessToken: string
+  persisted: boolean
+  onSaved: () => void
 }) {
   const [saving, setSaving] = useState(false)
   const [parsedProfile, setParsedProfile] = useState<Profile | null>(null)
   const [importing, setImporting] = useState(false)
+  const [editing, setEditing] = useState(false)
   const update = (key: keyof Profile, value: Profile[keyof Profile]) => setProfile({ ...profile, [key]: value })
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -523,7 +550,8 @@ function ProfilePage({ profile, setProfile, notify, accessToken }: {
       const saved = await response.json()
       const restored = { ...emptyProfile, ...saved, ...(saved.data || {}) }
       setProfile(restored)
-      localStorage.setItem(`resumecraft-profile:${accessToken ? 'authenticated' : 'guest'}`, JSON.stringify(restored))
+      onSaved()
+      setEditing(false)
       notify('Profile saved successfully.')
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Profile could not be saved.')
@@ -584,6 +612,33 @@ function ProfilePage({ profile, setProfile, notify, accessToken }: {
       setImporting(false)
     }
   }
+  if (persisted && !editing) {
+    return (
+      <section className="page">
+        <div className="page-heading">
+          <div><p className="eyebrow">Reusable profile</p><h1>My Profile</h1></div>
+          <button className="primary" onClick={() => setEditing(true)}>Edit profile</button>
+        </div>
+        <div className="card profile-overview">
+          <h2>{profile.full_name || 'Professional profile'}</h2>
+          <p>{[profile.professional_title, profile.email, profile.phone, profile.location].filter(Boolean).join(' · ')}</p>
+          {profile.summary && <section><h3>Professional summary</h3><p>{profile.summary}</p></section>}
+          {profile.skills.length > 0 && <section><h3>Skills</h3><p>{profile.skills.join(' · ')}</p></section>}
+          {profile.experience.length > 0 && <section><h3>Experience and internships</h3>{profile.experience.map((item, index) =>
+            <article key={`${item.company}-${item.title}-${index}`}><strong>{[item.title, item.company].filter(Boolean).join(' · ')}</strong><p>{item.description}</p></article>)}</section>}
+          {profile.education.length > 0 && <section><h3>Education</h3>{profile.education.map((item, index) =>
+            <p key={`${item.school}-${item.degree}-${index}`}>{[item.degree, item.school].filter(Boolean).join(' · ')}</p>)}</section>}
+          {profile.projects.length > 0 && <section><h3>Projects</h3>{profile.projects.map((item, index) =>
+            <article key={`${item.name}-${index}`}><strong>{item.name}</strong><p>{item.description}</p>{item.technologies && <small>{item.technologies}</small>}</article>)}</section>}
+          {profile.certifications.length > 0 && <section><h3>Certifications</h3><p>{profile.certifications.join(' · ')}</p></section>}
+          {profile.links.length > 0 && <section><h3>Professional links</h3>{profile.links.map((item, index) =>
+            <p key={`${item.url}-${index}`}>{/^https?:\/\//i.test(item.url)
+              ? <a href={item.url} target="_blank" rel="noreferrer">{item.label || item.url}</a>
+              : item.label || item.url}</p>)}</section>}
+        </div>
+      </section>
+    )
+  }
   return (
     <section className="page">
       <div className="page-heading"><div><p className="eyebrow">Reusable profile</p><h1>My Profile</h1></div>
@@ -602,6 +657,35 @@ function ProfilePage({ profile, setProfile, notify, accessToken }: {
             <label className="full">Professional summary<textarea value={profile.summary} onChange={e => update('summary', e.target.value)} placeholder="A concise, verified summary of your experience." /></label>
             <label className="full">Technical skills<textarea value={profile.skills.join(', ')} onChange={e => update('skills', e.target.value.split(',').map(skill => skill.trim()).filter(Boolean))} placeholder="Python, React, SQL" /></label>
           </div>
+          <ObjectListEditor
+            title="Experience and internships"
+            items={profile.experience}
+            fields={[{ key: 'title', label: 'Role' }, { key: 'company', label: 'Organization' }, { key: 'description', label: 'Details' }]}
+            createItem={() => ({ title: '', company: '', description: '' })}
+            onChange={experience => update('experience', experience)}
+          />
+          <ObjectListEditor
+            title="Education"
+            items={profile.education}
+            fields={[{ key: 'degree', label: 'Degree or program' }, { key: 'school', label: 'School' }]}
+            createItem={() => ({ degree: '', school: '' })}
+            onChange={education => update('education', education)}
+          />
+          <ObjectListEditor
+            title="Projects"
+            items={profile.projects}
+            fields={[{ key: 'name', label: 'Project' }, { key: 'description', label: 'Details' }, { key: 'technologies', label: 'Technologies' }]}
+            createItem={() => ({ name: '', description: '', technologies: '' })}
+            onChange={projects => update('projects', projects)}
+          />
+          <label className="full">Certifications<textarea value={profile.certifications.join(', ')} onChange={e => update('certifications', e.target.value.split(',').map(item => item.trim()).filter(Boolean))} placeholder="Certification name, issuing body" /></label>
+          <ObjectListEditor
+            title="Professional links"
+            items={profile.links}
+            fields={[{ key: 'label', label: 'Link name' }, { key: 'url', label: 'URL' }]}
+            createItem={() => ({ label: '', url: '' })}
+            onChange={links => update('links', links)}
+          />
           <div className="resume-actions">
             <button className="primary" type="submit" disabled={saving}>{saving ? 'Saving...' : 'Save profile'}</button>
             {parsedProfile && <button className="secondary" type="button" onClick={() => void importParsed()} disabled={importing}>
@@ -610,6 +694,43 @@ function ProfilePage({ profile, setProfile, notify, accessToken }: {
           </div>
         </div>
       </form>
+    </section>
+  )
+}
+
+function ObjectListEditor<T extends Record<string, string>>({
+  title,
+  items,
+  fields,
+  createItem,
+  onChange,
+}: {
+  title: string
+  items: T[]
+  fields: Array<{ key: keyof T; label: string }>
+  createItem: () => T
+  onChange: (items: T[]) => void
+}) {
+  return (
+    <section className="profile-list-editor">
+      <h2>{title}</h2>
+      {items.map((item, index) => (
+        <div className="profile-list-item" key={index}>
+          {fields.map(field => (
+            <label key={String(field.key)}>{field.label}
+              <input
+                value={item[field.key]}
+                onChange={event => onChange(items.map((entry, itemIndex) =>
+                  itemIndex === index ? { ...entry, [field.key]: event.target.value } : entry))}
+              />
+            </label>
+          ))}
+          <button className="secondary" type="button" onClick={() => onChange(items.filter((_, itemIndex) => itemIndex !== index))}>
+            Remove
+          </button>
+        </div>
+      ))}
+      <button className="secondary" type="button" onClick={() => onChange([...items, createItem()])}>Add {title.toLowerCase()}</button>
     </section>
   )
 }
@@ -629,12 +750,12 @@ function ResumeBuilder({ company, setCompany, jobTitle, setJobTitle, jobDescript
   const content = generated?.content ? generated.content as Profile : profile
   const templateClass = `template-${selectedTemplate.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`
   const templateOrder: Record<string, string[]> = {
-    'ATS Classic': ['summary', 'skills', 'experience', 'education', 'projects', 'certifications'],
-    'Modern Professional': ['summary', 'experience', 'skills', 'projects', 'education', 'certifications'],
-    'Harvard Minimal': ['summary', 'education', 'experience', 'projects', 'skills', 'certifications'],
-    'Software Engineer': ['skills', 'projects', 'experience', 'education', 'summary', 'certifications'],
-    'AI/ML Engineer': ['summary', 'skills', 'projects', 'experience', 'education', 'certifications'],
-    'Elegant Lavender': ['summary', 'experience', 'education', 'projects', 'skills', 'certifications'],
+    'ATS Classic': ['summary', 'skills', 'experience', 'education', 'projects', 'certifications', 'links'],
+    'Modern Professional': ['summary', 'experience', 'skills', 'projects', 'education', 'certifications', 'links'],
+    'Harvard Minimal': ['summary', 'education', 'experience', 'projects', 'skills', 'certifications', 'links'],
+    'Software Engineer': ['skills', 'projects', 'experience', 'education', 'summary', 'certifications', 'links'],
+    'AI/ML Engineer': ['summary', 'skills', 'projects', 'experience', 'education', 'certifications', 'links'],
+    'Elegant Lavender': ['summary', 'experience', 'education', 'projects', 'skills', 'certifications', 'links'],
   }
   const sections: Record<string, React.ReactNode> = {
     summary: content.summary && <><h2>Summary</h2><p>{content.summary}</p></>,
@@ -646,6 +767,8 @@ function ResumeBuilder({ company, setCompany, jobTitle, setJobTitle, jobDescript
     projects: content.projects?.length > 0 && <><h2>Projects</h2>{content.projects.map((item, index) =>
       <div key={`${item.name}-${index}`}><strong>{item.name}</strong><p>{item.description}</p>{item.technologies && <small>{item.technologies}</small>}</div>)}</>,
     certifications: content.certifications?.length > 0 && <><h2>Certifications</h2><ul>{content.certifications.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul></>,
+    links: content.links?.length > 0 && <><h2>Professional Links</h2><ul>{content.links.map((item, index) =>
+      <li key={`${item.url}-${index}`}>{item.label ? `${item.label}: ` : ''}{item.url}</li>)}</ul></>,
   }
   const hasContent = Boolean(content.full_name || content.professional_title || content.summary ||
     content.skills?.length || content.experience?.length || content.education?.length || content.projects?.length)
@@ -1057,9 +1180,51 @@ function ApplicationsPage({ accessToken }: { accessToken: string }) {
   </section>
 }
 
-function SettingsPage({ dark, setDark }: { dark: boolean; setDark: (value: boolean) => void }) {
+function SettingsPage({ dark, setDark, accessToken }: {
+  dark: boolean
+  setDark: (value: boolean) => void
+  accessToken: string
+}) {
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState('')
+  const headers: Record<string, string> = accessToken ? { Authorization: `Bearer ${accessToken}` } : {}
+
+  useEffect(() => {
+    let cancelled = false
+    fetch(`${API}/api/settings`, { headers }).then(async response => {
+      if (!response.ok) throw new Error('Settings could not be loaded from the backend.')
+      return response.json()
+    }).then(settings => {
+      if (!cancelled && typeof settings.dark_mode === 'boolean') setDark(settings.dark_mode)
+    }).catch(error => {
+      if (!cancelled) setMessage(error instanceof Error ? error.message : 'Settings could not be loaded.')
+    })
+    return () => { cancelled = true }
+  }, [accessToken, setDark])
+
+  const saveDarkMode = async (value: boolean) => {
+    setSaving(true)
+    setMessage('')
+    try {
+      const response = await fetch(`${API}/api/settings`, {
+        method: 'PUT',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: { dark_mode: value } }),
+      })
+      if (!response.ok) throw new Error('Appearance preference could not be saved.')
+      const result = await response.json()
+      setDark(Boolean(result.data.dark_mode))
+      setMessage('Appearance preference saved.')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Appearance preference could not be saved.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   return <section className="page"><div className="page-heading"><div><p className="eyebrow">Preferences</p><h1>Settings</h1></div></div>
-    <div className="card settings-card"><h2>Appearance</h2><label className="toggle-row"><span><strong>Dark mode</strong><small>Use a darker interface</small></span><input type="checkbox" checked={dark} onChange={e => setDark(e.target.checked)} /></label></div>
+    <div className="card settings-card"><h2>Appearance</h2><label className="toggle-row"><span><strong>Dark mode</strong><small>Use a darker interface</small></span><input type="checkbox" checked={dark} disabled={saving} onChange={e => void saveDarkMode(e.target.checked)} /></label>
+      {message && <p className="recommendation">{message}</p>}</div>
   </section>
 }
 

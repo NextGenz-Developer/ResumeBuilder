@@ -4,7 +4,7 @@
 - [x] React/Vite/TypeScript application shell
 - [x] Premium responsive dashboard and dark mode
 - [x] Master profile form with local auto-save
-- [x] SQLite-backed profile API
+- [x] SQLite-backed profile API for isolated development/tests
 - [x] PDF, DOCX, and TXT resume upload parsing
 - [x] Job description analysis
 - [x] Deterministic ATS compatibility estimate
@@ -19,7 +19,8 @@
 - [ ] Public marketing landing page
 - [ ] Complete education, experience, project, and certification editors
 - [ ] Resume counts, recent-resume persistence, and dashboard analytics
-- [ ] Supabase authentication and OAuth
+- [x] Supabase JWT authentication
+- [ ] OAuth provider sign-in
 - [ ] User-owned database records and migrations
 - [ ] Interactive three-panel resume editor
 - [ ] ATS PDF/DOCX upload workflow in the frontend
